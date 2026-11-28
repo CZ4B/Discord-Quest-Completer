@@ -23,6 +23,8 @@ const CARD_HEIGHT: f32 = 380.0;
 const GAP: f32 = 22.0;
 const DISCORD_QUEST_HOME: &str = "https://discord.com/discovery/quests";
 const DISCORD_QUEST_HOME_APP: &str = "discord://-/discovery/quests";
+const WATCH_ON_DISCORD: &str = "Watch on Discord";
+const LAUNCH_QUEST_IN_DISCORD: &str = "Launch quest in Discord";
 enum LoadResult {
     Quests(Result<QuestList, String>),
     Application(Result<Game, String>),
@@ -344,11 +346,13 @@ impl QuestMenu {
             .and_then(|list| list.enrollment_target(quest_id, OffsetDateTime::now_utc()));
         let metadata = match target {
             Ok(quest) if quest.has_video_task() => {
-                self.error = Some("Start this video quest using Watch on Discord.".into());
+                self.error = Some(format!("Start this video quest using {WATCH_ON_DISCORD}."));
                 return;
             }
             Ok(quest) if quest.has_activity_achievement_task() => {
-                self.error = Some("Start this activity using Launch Quest in Discord.".into());
+                self.error = Some(format!(
+                    "Start this activity using {LAUNCH_QUEST_IN_DISCORD}."
+                ));
                 return;
             }
             Ok(quest) => quest.traffic_metadata_sealed.clone(),
@@ -1247,9 +1251,9 @@ fn quest_card(
     {
         "Completed"
     } else if activity_ready {
-        "Launch quest in Discord"
+        LAUNCH_QUEST_IN_DISCORD
     } else if video_ready {
-        "Watch on Discord"
+        WATCH_ON_DISCORD
     } else if desktop && matches!(status, Status::Completed | Status::Claimed) {
         "Completed"
     } else if desktop {
@@ -1652,7 +1656,7 @@ fn card_button(
     let mut job = egui::text::LayoutJob::simple(
         label.into(),
         FontId::new(
-            if matches!(label, "Complete the quest" | "Launch quest in Discord") {
+            if matches!(label, "Complete the quest" | LAUNCH_QUEST_IN_DISCORD) {
                 11.5
             } else {
                 13.0
@@ -1662,12 +1666,12 @@ fn card_button(
         text_color,
         rect.width() - 12.0,
     );
-    job.wrap.max_rows = if label == "Launch quest in Discord" {
+    job.wrap.max_rows = if label == LAUNCH_QUEST_IN_DISCORD {
         2
     } else {
         1
     };
-    job.wrap.break_anywhere = label != "Launch quest in Discord";
+    job.wrap.break_anywhere = label != LAUNCH_QUEST_IN_DISCORD;
     let galley = ui.painter().layout_job(job);
     ui.painter()
         .galley(rect.center() - galley.size() / 2.0, galley, text_color);
@@ -1919,8 +1923,8 @@ mod tests {
     #[test]
     fn video_and_activity_achievement_quests_cannot_start_enrollment_in_the_app() {
         for (kind, label) in [
-            ("WATCH_VIDEO", "Watch on Discord"),
-            ("ACHIEVEMENT_IN_ACTIVITY", "Launch quest in Discord"),
+            ("WATCH_VIDEO", WATCH_ON_DISCORD),
+            ("ACHIEVEMENT_IN_ACTIVITY", LAUNCH_QUEST_IN_DISCORD),
         ] {
             let mut list = enrollment_list(false);
             let tasks = &mut list.quests[0].config.task_config_v2.as_mut().unwrap().tasks;
@@ -1933,7 +1937,14 @@ mod tests {
             };
             menu.accept_quest(&egui::Context::default(), "123", false);
             assert!(menu.enrolling.is_none());
-            assert!(menu.error.as_deref().unwrap().contains(label));
+            let error = menu
+                .error
+                .as_deref()
+                .expect("Unsupported task should report how to open Discord");
+            assert!(
+                error.contains(label),
+                "{kind}: expected {label:?} in {error:?}"
+            );
         }
     }
 
