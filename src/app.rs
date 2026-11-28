@@ -1,3 +1,4 @@
+use anyhow::{Context, bail};
 use discord_quest_completer::{
     APP_NAME, VERSION,
     database::{self, Game},
@@ -23,6 +24,9 @@ const ACCENT: Color32 = Color32::from_rgb(151, 132, 255);
 const GREEN: Color32 = Color32::from_rgb(94, 218, 173);
 const RED: Color32 = Color32::from_rgb(255, 139, 154);
 
+#[path = "quest_menu.rs"]
+mod quest_menu;
+
 enum Event {
     Database {
         games: Vec<Game>,
@@ -34,6 +38,12 @@ enum Event {
 }
 
 pub struct Launcher {
+    show_quests: bool,
+    show_queue: bool,
+    monitored_session: Option<u64>,
+    last_quest_poll: Instant,
+    quest_revision: u64,
+    quest_menu: quest_menu::QuestMenu,
     games: Vec<Game>,
     filtered: Vec<usize>,
     query: String,
@@ -77,6 +87,12 @@ impl Launcher {
         let (tx, rx) = mpsc::channel();
         let game_icons = GameIcons::new(&cc.egui_ctx, offline);
         let mut app = Self {
+            show_quests: false,
+            show_queue: false,
+            monitored_session: None,
+            last_quest_poll: Instant::now(),
+            quest_revision: 0,
+            quest_menu: quest_menu::QuestMenu::default(),
             games: Vec::new(),
             filtered: Vec::new(),
             query: String::new(),
@@ -102,6 +118,7 @@ impl Launcher {
             application_icon,
             game_icons,
         };
+        app.quest_menu.restore_credentials(&cc.egui_ctx, offline);
         app.load_database(&cc.egui_ctx);
         if !offline {
             app.check_updates(&cc.egui_ctx);
@@ -182,10 +199,15 @@ impl Launcher {
         while let Ok(event) = self.rx.try_recv() {
             match event {
                 Event::Database {
-                    games,
+                    mut games,
                     status,
                     refreshing,
                 } => {
+                    for application in self.quest_menu.applications() {
+                        if !games.iter().any(|game| game.id == application.id) {
+                            games.push(application.clone());
+                        }
+                    }
                     if self
                         .selected_id
                         .as_ref()
@@ -484,7 +506,7 @@ impl Launcher {
                                 .allocate_exact_size(egui::vec2(52.0, 52.0), egui::Sense::hover());
                             game_tile(ui.painter(), rect, self.game_icons.texture(&game));
                             ui.vertical(|ui| {
-                                ui.label(caption("SELECTED GAME"));
+                                ui.label(caption("SELECTED APPLICATION"));
                                 ui.add(egui::Label::new(heading(&game.name, 22.0)).truncate())
                                     .on_hover_text(&game.name);
                                 ui.label(
@@ -608,8 +630,11 @@ impl Launcher {
                                             } else {
                                                 self.scheduler.start_now(&game, exe, duration)
                                             };
-                                            if let Err(error) = result {
-                                                self.error = Some(format!("{error:#}"));
+                                            match result {
+                                                Ok(()) => self.show_queue = true,
+                                                Err(error) => {
+                                                    self.error = Some(format!("{error:#}"));
+                                                }
                                             }
                                         }
                                         if ui
@@ -626,10 +651,13 @@ impl Launcher {
                                             })
                                             .inner
                                             .clicked()
-                                            && let Err(error) =
-                                                self.scheduler.enqueue(&game, exe, duration)
                                         {
-                                            self.error = Some(format!("{error:#}"));
+                                            match self.scheduler.enqueue(&game, exe, duration) {
+                                                Ok(_) => self.show_queue = true,
+                                                Err(error) => {
+                                                    self.error = Some(format!("{error:#}"));
+                                                }
+                                            }
                                         }
                                     });
                                 });
@@ -658,6 +686,7 @@ impl Launcher {
         });
     }
 
+    #[allow(dead_code)]
     fn sessions(&mut self, ui: &mut egui::Ui) {
         surface().show(ui, |ui| {
             ui.set_min_size(ui.available_size());
@@ -680,6 +709,13 @@ impl Launcher {
                     )
                 })
             {
+                let progress = if let Some(quest) = &item.quest {
+                    self.quest_menu
+                        .quest(&quest.id)
+                        .map(quest_menu::overall_progress)
+                } else {
+                    progress
+                };
                 egui::Frame::new()
                     .fill(Color32::from_rgb(22, 36, 37))
                     .corner_radius(9)
@@ -694,15 +730,32 @@ impl Launcher {
                                 |ui| {
                                     ui.set_min_width(width);
                                     ui.add(
-                                        egui::Label::new(heading(&item.game.name, 14.0)).truncate(),
+                                        egui::Label::new(heading(
+                                            item.quest
+                                                .as_ref()
+                                                .map_or(item.game.name.as_str(), |quest| {
+                                                    quest.name.as_str()
+                                                }),
+                                            14.0,
+                                        ))
+                                        .truncate(),
                                     );
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(format!(
-                                                "{} / {}",
-                                                item.executable.name,
-                                                format_limit(item.duration)
-                                            ))
+                                            RichText::new(if item.quest.is_some() {
+                                                format!(
+                                                    "Awaiting Discord / time limit {}",
+                                                    remaining
+                                                        .map(format_duration)
+                                                        .unwrap_or_default()
+                                                )
+                                            } else {
+                                                format!(
+                                                    "{} / {}",
+                                                    item.executable.name,
+                                                    format_limit(item.duration)
+                                                )
+                                            })
                                             .size(10.0)
                                             .color(MUTED),
                                         )
@@ -712,11 +765,13 @@ impl Launcher {
                                 },
                             );
                             ui.label(
-                                RichText::new(
+                                RichText::new(if item.quest.is_some() {
+                                    format!("{:.0}%", progress.unwrap_or(0.0) * 100.0)
+                                } else {
                                     remaining
                                         .map(format_duration)
-                                        .unwrap_or_else(|| format_duration(elapsed)),
-                                )
+                                        .unwrap_or_else(|| format_duration(elapsed))
+                                })
                                 .monospace()
                                 .size(22.0)
                                 .color(GREEN),
@@ -733,7 +788,7 @@ impl Launcher {
                         ui.horizontal(|ui| {
                             if ui
                                 .add_enabled(
-                                    item.duration.is_some(),
+                                    item.duration.is_some() && item.quest.is_none(),
                                     egui::Button::new("+5 min").small(),
                                 )
                                 .clicked()
@@ -841,8 +896,15 @@ impl Launcher {
                                         |ui| {
                                             ui.set_min_width(width);
                                             ui.add(
-                                                egui::Label::new(heading(&item.game.name, 12.0))
-                                                    .truncate(),
+                                                egui::Label::new(heading(
+                                                    item.quest
+                                                        .as_ref()
+                                                        .map_or(item.game.name.as_str(), |quest| {
+                                                            quest.name.as_str()
+                                                        }),
+                                                    12.0,
+                                                ))
+                                                .truncate(),
                                             );
                                             ui.add(
                                                 egui::Label::new(
@@ -856,51 +918,66 @@ impl Launcher {
                                         },
                                     );
                                     ui.menu_button(
-                                        RichText::new(format_limit(item.duration))
-                                            .monospace()
-                                            .size(11.0),
+                                        RichText::new(if item.quest.is_some() {
+                                            "Quest".into()
+                                        } else {
+                                            format_limit(item.duration)
+                                        })
+                                        .monospace()
+                                        .size(11.0),
                                         |ui| {
-                                            ui.label(heading("Run duration", 13.0));
-                                            let mut minutes = item
-                                                .duration
-                                                .map(|duration| duration.as_secs() / 60)
-                                                .unwrap_or(0);
-                                            let mut seconds = item
-                                                .duration
-                                                .map(|duration| duration.as_secs() % 60)
-                                                .unwrap_or(0);
-                                            let changed = ui
-                                                .horizontal(|ui| {
-                                                    let a = ui
-                                                        .add(
-                                                            egui::DragValue::new(&mut minutes)
-                                                                .range(0..=1440)
-                                                                .suffix(" min"),
-                                                        )
-                                                        .changed();
-                                                    let b = ui
-                                                        .add(
-                                                            egui::DragValue::new(&mut seconds)
-                                                                .range(0..=59)
-                                                                .suffix(" sec"),
-                                                        )
-                                                        .changed();
-                                                    a || b
-                                                })
-                                                .inner;
-                                            if changed
-                                                && let Err(error) = self.scheduler.set_duration(
-                                                    item.id,
-                                                    (minutes * 60 + seconds > 0).then(|| {
-                                                        Duration::from_secs(minutes * 60 + seconds)
-                                                    }),
-                                                )
-                                            {
-                                                self.error = Some(format!("{error:#}"));
-                                            }
-                                            if ui.button("No time limit").clicked() {
-                                                let _ = self.scheduler.set_duration(item.id, None);
-                                                ui.close();
+                                            if let Some(quest) = &item.quest {
+                                                ui.label("Stops when Discord confirms completion");
+                                                ui.label(format!(
+                                                    "Expected remaining: {}",
+                                                    format_duration(quest.remaining)
+                                                ));
+                                            } else {
+                                                ui.label(heading("Run duration", 13.0));
+                                                let mut minutes = item
+                                                    .duration
+                                                    .map(|duration| duration.as_secs() / 60)
+                                                    .unwrap_or(0);
+                                                let mut seconds = item
+                                                    .duration
+                                                    .map(|duration| duration.as_secs() % 60)
+                                                    .unwrap_or(0);
+                                                let changed = ui
+                                                    .horizontal(|ui| {
+                                                        let a = ui
+                                                            .add(
+                                                                egui::DragValue::new(&mut minutes)
+                                                                    .range(0..=1440)
+                                                                    .suffix(" min"),
+                                                            )
+                                                            .changed();
+                                                        let b = ui
+                                                            .add(
+                                                                egui::DragValue::new(&mut seconds)
+                                                                    .range(0..=59)
+                                                                    .suffix(" sec"),
+                                                            )
+                                                            .changed();
+                                                        a || b
+                                                    })
+                                                    .inner;
+                                                if changed
+                                                    && let Err(error) = self.scheduler.set_duration(
+                                                        item.id,
+                                                        (minutes * 60 + seconds > 0).then(|| {
+                                                            Duration::from_secs(
+                                                                minutes * 60 + seconds,
+                                                            )
+                                                        }),
+                                                    )
+                                                {
+                                                    self.error = Some(format!("{error:#}"));
+                                                }
+                                                if ui.button("No time limit").clicked() {
+                                                    let _ =
+                                                        self.scheduler.set_duration(item.id, None);
+                                                    ui.close();
+                                                }
                                             }
                                             if ui
                                                 .add_enabled(
@@ -927,6 +1004,322 @@ impl Launcher {
                     });
             }
         });
+    }
+
+    fn queue_panel(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::new()
+            .fill(SURFACE)
+            .corner_radius(12)
+            .inner_margin(14)
+            .stroke(egui::Stroke::new(1.0_f32, BORDER))
+            .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                ui.spacing_mut().item_spacing.y = 6.0;
+                ui.spacing_mut().interact_size.y = 28.0;
+                let running = usize::from(self.scheduler.active().is_some());
+                ui.horizontal(|ui| {
+                    ui.label(heading("Session & queue", 15.0));
+                    ui.label(
+                        RichText::new(format!(
+                            "{running} running · {} waiting",
+                            self.scheduler.pending().len()
+                        ))
+                        .size(11.0)
+                        .color(MUTED),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add_enabled(
+                                !self.scheduler.pending().is_empty(),
+                                egui::Button::new("Clear"),
+                            )
+                            .clicked()
+                        {
+                            self.scheduler.clear();
+                        }
+                        if self.scheduler.is_advancing() {
+                            if ui.button("Pause queue").clicked() {
+                                self.scheduler.pause();
+                            }
+                        } else if ui
+                            .add_enabled(
+                                !self.scheduler.is_idle(),
+                                egui::Button::new("Start / resume"),
+                            )
+                            .clicked()
+                            && let Err(error) = self.scheduler.run()
+                        {
+                            self.error = Some(format!("{error:#}"));
+                        }
+                    });
+                });
+                if !self.scheduler.is_advancing() {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(self.scheduler.status())
+                                .size(11.0)
+                                .color(MUTED),
+                        )
+                        .truncate(),
+                    );
+                }
+                if let Some(active) = self.scheduler.active() {
+                    let item = active.item.clone();
+                    let remaining = active.remaining();
+                    let elapsed = active.started.elapsed();
+                    let progress = if let Some(quest) = &item.quest {
+                        self.quest_menu
+                            .quest(&quest.id)
+                            .map(quest_menu::overall_progress)
+                    } else {
+                        active.progress()
+                    };
+                    ui.horizontal(|ui| {
+                        let name = item
+                            .quest
+                            .as_ref()
+                            .map_or(item.game.name.as_str(), |quest| quest.name.as_str());
+                        ui.allocate_ui_with_layout(
+                            egui::vec2((ui.available_width() - 220.0).max(80.0), 28.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.add(egui::Label::new(heading(name, 14.0)).truncate());
+                            },
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button(RichText::new("Stop").color(RED)).clicked()
+                                && let Err(error) = self.scheduler.stop()
+                            {
+                                self.error = Some(format!("{error:#}"));
+                            }
+                            if ui.button("Skip").clicked()
+                                && let Err(error) = self.scheduler.skip()
+                            {
+                                self.error = Some(format!("{error:#}"));
+                            }
+                            let label = if item.quest.is_some() {
+                                format!("{:.0}%", progress.unwrap_or(0.0) * 100.0)
+                            } else {
+                                remaining
+                                    .map(format_duration)
+                                    .unwrap_or_else(|| format_duration(elapsed))
+                            };
+                            ui.label(RichText::new(label).monospace().size(13.0).color(GREEN));
+                        });
+                    });
+                    if let Some(value) = progress {
+                        ui.add(
+                            egui::ProgressBar::new(value)
+                                .desired_height(3.0)
+                                .fill(GREEN),
+                        );
+                    }
+                    let description = if item.quest.is_some() {
+                        format!(
+                            "Waiting for Discord confirmation · time limit {}",
+                            format_limit(remaining)
+                        )
+                    } else {
+                        format!("Time remaining: {}", format_limit(remaining))
+                    };
+                    ui.label(RichText::new(description).size(11.0).color(MUTED));
+                }
+                let pending: Vec<_> = self.scheduler.pending().iter().cloned().collect();
+                if pending.is_empty() && self.scheduler.active().is_none() {
+                    ui.label(
+                        RichText::new("Add games or desktop quests with + Queue.")
+                            .size(11.0)
+                            .color(MUTED),
+                    );
+                }
+                if !pending.is_empty() {
+                    egui::ScrollArea::vertical()
+                        .id_salt("quest_queue_items")
+                        .auto_shrink([false, false])
+                        .max_height(ui.available_height().max(20.0))
+                        .show_rows(ui, 28.0, pending.len(), |ui, range| {
+                            for index in range {
+                                let item = &pending[index];
+                                ui.push_id(item.id, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.set_min_height(28.0);
+                                        ui.label(
+                                            RichText::new(format!("{:02}", index + 1))
+                                                .monospace()
+                                                .size(11.0)
+                                                .color(MUTED),
+                                        );
+                                        let name = item
+                                            .quest
+                                            .as_ref()
+                                            .map_or(item.game.name.as_str(), |quest| {
+                                                quest.name.as_str()
+                                            });
+                                        ui.allocate_ui_with_layout(
+                                            egui::vec2(
+                                                (ui.available_width() - 225.0).max(60.0),
+                                                24.0,
+                                            ),
+                                            egui::Layout::top_down(egui::Align::Min),
+                                            |ui| {
+                                                ui.add(
+                                                    egui::Label::new(heading(name, 12.0))
+                                                        .truncate(),
+                                                );
+                                            },
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui.small_button("Remove").clicked() {
+                                                    self.scheduler.remove(item.id);
+                                                }
+                                                if ui
+                                                    .add_enabled(
+                                                        index > 0,
+                                                        egui::Button::new("Up").small(),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.scheduler.move_up(item.id);
+                                                }
+                                                let limit = item
+                                                    .quest
+                                                    .as_ref()
+                                                    .map(|quest| format_duration(quest.remaining))
+                                                    .unwrap_or_else(|| format_limit(item.duration));
+                                                ui.label(
+                                                    RichText::new(limit)
+                                                        .monospace()
+                                                        .size(11.0)
+                                                        .color(MUTED),
+                                                );
+                                            },
+                                        );
+                                    })
+                                });
+                            }
+                        });
+                }
+            });
+    }
+
+    fn launch_quest(&mut self, mut launch: quest_menu::QuestLaunch) -> anyhow::Result<()> {
+        if self.offline || launch.quest.account_generation != self.quest_menu.account_generation() {
+            bail!("Connect the same Discord account before starting this quest");
+        }
+        launch.quest.remaining = self
+            .quest_menu
+            .quest(&launch.quest.id)
+            .context("Quest is no longer in the account's quest list")?
+            .desktop_remaining(time::OffsetDateTime::now_utc())?;
+        let executable = launch
+            .game
+            .executables
+            .first()
+            .context("No Windows executable is available")?
+            .clone();
+        self.scheduler
+            .enqueue_quest(&launch.game, &executable, launch.quest)?;
+        self.selected_id = Some(launch.game.id.clone());
+        if !self.games.iter().any(|game| game.id == launch.game.id) {
+            self.games.push(launch.game);
+            self.filter();
+        }
+        self.show_queue = true;
+        if launch.mode == quest_menu::LaunchMode::Start {
+            self.scheduler.run()?;
+        }
+        Ok(())
+    }
+
+    fn monitor_quests(&mut self, ctx: &egui::Context) -> anyhow::Result<()> {
+        self.scheduler
+            .retain_quest_account(self.quest_menu.account_generation())?;
+        let active = self.scheduler.active().and_then(|active| {
+            active
+                .item
+                .quest
+                .clone()
+                .map(|quest| (active.item.id, quest))
+        });
+        if let Some(error) = self.quest_menu.take_status_error() {
+            if let Some((_, quest)) = &active {
+                self.scheduler.fail_quest(
+                    &quest.id,
+                    quest.account_generation,
+                    "Could not verify quest status",
+                )?;
+                self.error = Some(format!("Quest queue paused: {error}"));
+            } else if self
+                .scheduler
+                .pending()
+                .iter()
+                .any(|item| item.quest.is_some())
+            {
+                self.scheduler.pause();
+                self.error = Some(format!("Quest queue paused: {error}"));
+            }
+        }
+        if self.quest_revision != self.quest_menu.list_revision() {
+            self.quest_revision = self.quest_menu.list_revision();
+            let completed: Vec<_> = self
+                .scheduler
+                .pending()
+                .iter()
+                .filter_map(|item| {
+                    let quest = item.quest.as_ref()?;
+                    self.quest_menu
+                        .quest(&quest.id)
+                        .filter(|quest| {
+                            quest.user_status.as_ref().is_some_and(|user| {
+                                user.completed_at.is_some() || user.claimed_at.is_some()
+                            })
+                        })
+                        .map(|_| item.id)
+                })
+                .collect();
+            for id in completed {
+                self.scheduler.remove(id);
+            }
+            if let Some((_, quest)) = &active {
+                match self.quest_menu.quest(&quest.id) {
+                    Some(status)
+                        if status.user_status.as_ref().is_some_and(|user| {
+                            user.completed_at.is_some() || user.claimed_at.is_some()
+                        }) =>
+                    {
+                        self.scheduler
+                            .complete_quest(&quest.id, quest.account_generation)?;
+                    }
+                    Some(status)
+                        if status
+                            .desktop_remaining(time::OffsetDateTime::now_utc())
+                            .is_ok() => {}
+                    _ => self.scheduler.fail_quest(
+                        &quest.id,
+                        quest.account_generation,
+                        "Quest is no longer active for this account",
+                    )?,
+                }
+            }
+        }
+        let current = self
+            .scheduler
+            .active()
+            .and_then(|active| active.item.quest.as_ref().map(|_| active.item.id));
+        if let Some(id) = current {
+            if (self.monitored_session != Some(id)
+                || self.last_quest_poll.elapsed() >= Duration::from_secs(20))
+                && self.quest_menu.poll_progress(ctx, self.offline)
+            {
+                self.monitored_session = Some(id);
+                self.last_quest_poll = Instant::now();
+            }
+        } else {
+            self.monitored_session = None;
+        }
+        Ok(())
     }
 
     fn footer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -981,7 +1374,7 @@ impl Launcher {
                         ui.hyperlink_to("View release", &release.url);
                     }
                 });
-                let active = self.scheduler.processes().running().len();
+                let active = usize::from(self.scheduler.active().is_some());
                 ui.label(
                     RichText::new(format!(
                         "{active} active / {} queued",
@@ -998,6 +1391,16 @@ impl Launcher {
 impl eframe::App for Launcher {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.receive();
+        self.quest_menu.receive();
+        if let Err(error) = self.monitor_quests(ctx) {
+            self.error = Some(format!("{error:#}"));
+            self.scheduler.pause();
+        }
+        if let Some(launch) = self.quest_menu.take_launch()
+            && let Err(error) = self.launch_quest(launch)
+        {
+            self.error = Some(format!("{error:#}"));
+        }
         self.game_icons.receive(ctx);
         if let Some(game) = self
             .selected_id
@@ -1019,9 +1422,25 @@ impl eframe::App for Launcher {
             .frame(
                 egui::Frame::new()
                     .fill(BG)
-                    .inner_margin(egui::Margin::symmetric(26, 20)),
+                    .inner_margin(egui::Margin::symmetric(26, 14)),
             )
-            .show(ctx, |ui| self.header(ui, ctx));
+            .show(ctx, |ui| {
+                self.header(ui, ctx);
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.show_quests, false, "Game library");
+                    ui.selectable_value(&mut self.show_quests, true, "My quests");
+                    ui.toggle_value(
+                        &mut self.show_queue,
+                        format!(
+                            "Queue · {}",
+                            self.scheduler.pending().len()
+                                + usize::from(self.scheduler.active().is_some())
+                        ),
+                    )
+                    .on_hover_text("Show or hide the active session and waiting items");
+                });
+            });
         egui::TopBottomPanel::bottom("footer")
             .frame(
                 egui::Frame::new()
@@ -1029,6 +1448,30 @@ impl eframe::App for Launcher {
                     .inner_margin(egui::Margin::symmetric(26, 12)),
             )
             .show(ctx, |ui| self.footer(ui, ctx));
+        if self.show_queue {
+            let height = (76.0
+                + if self.scheduler.active().is_some() {
+                    70.0
+                } else {
+                    0.0
+                }
+                + if self.scheduler.is_advancing() {
+                    0.0
+                } else {
+                    20.0
+                }
+                + self.scheduler.pending().len().min(3) as f32 * 34.0
+                + if self.scheduler.is_idle() { 18.0 } else { 0.0 })
+            .clamp(124.0, 280.0);
+            egui::TopBottomPanel::bottom("queue")
+                .exact_height(height)
+                .frame(
+                    egui::Frame::new()
+                        .fill(BG)
+                        .inner_margin(egui::Margin::symmetric(26, 6)),
+                )
+                .show(ctx, |ui| self.queue_panel(ui));
+        }
         if let Some(error) = self.error.clone() {
             egui::TopBottomPanel::top("notice")
                 .frame(
@@ -1067,6 +1510,30 @@ impl eframe::App for Launcher {
                 bottom: 4,
             }))
             .show(ctx, |ui| {
+                if self.show_quests {
+                    let generation = self.quest_menu.account_generation();
+                    let launch =
+                        self.quest_menu
+                            .show(ui, &self.games, self.offline, &self.scheduler);
+                    if generation != self.quest_menu.account_generation() {
+                        if let Err(error) = self
+                            .scheduler
+                            .retain_quest_account(self.quest_menu.account_generation())
+                        {
+                            self.error = Some(format!("{error:#}"));
+                        }
+                        self.monitored_session = None;
+                        self.show_queue &= !self.scheduler.is_idle();
+                        ctx.request_repaint();
+                    }
+                    if let Some(launch) = launch {
+                        if let Err(error) = self.launch_quest(launch) {
+                            self.error = Some(format!("{error:#}"));
+                        }
+                        ctx.request_repaint();
+                    }
+                    return;
+                }
                 let available = ui.available_size();
                 let gap = 18.0;
                 let left_width = (available.x * 0.36).clamp(260.0, 360.0);
@@ -1086,24 +1553,10 @@ impl eframe::App for Launcher {
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
                             ui.spacing_mut().item_spacing.x = 10.0;
-                            let session_height = if self.scheduler.active().is_none()
-                                && self.scheduler.pending().is_empty()
-                            {
-                                174.0_f32.min(available.y * 0.42)
-                            } else {
-                                (available.y * 0.49).clamp(170.0, 340.0)
-                            };
-                            let details_height = (available.y - session_height - 16.0).max(160.0);
                             ui.allocate_ui_with_layout(
-                                egui::vec2(right_width, details_height),
+                                egui::vec2(right_width, available.y),
                                 egui::Layout::top_down(egui::Align::LEFT),
                                 |ui| self.details(ui),
-                            );
-                            ui.add_space(6.0);
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(right_width, session_height),
-                                egui::Layout::top_down(egui::Align::LEFT),
-                                |ui| self.sessions(ui),
                             );
                         },
                     );

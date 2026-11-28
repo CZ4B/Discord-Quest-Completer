@@ -1,6 +1,10 @@
+pub mod credentials;
 pub mod database;
+mod discord_client;
 pub mod game_icons;
 pub mod process;
+pub mod quest_artwork;
+pub mod quests;
 pub mod scheduler;
 pub mod session;
 pub mod updates;

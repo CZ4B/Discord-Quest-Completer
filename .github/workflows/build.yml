@@ -74,6 +74,22 @@ jobs:
             throw 'Windows executable version does not match the release tag'
           }
 
+      - name: Verify static CRT dependencies
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          if (-not (Test-Path -LiteralPath $vswhere)) { throw 'vswhere is not installed' }
+          $dumpbin = & $vswhere -all -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not $dumpbin) { throw 'Could not find dumpbin for the Windows x64 toolchain' }
+          $exe = (Resolve-Path 'target/x86_64-pc-windows-msvc/release/DiscordQuestCompleter.exe').Path
+          $dependencies = & $dumpbin /dependents $exe | Out-String
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output $dependencies
+          $dynamicCrt = '(?im)^\s*(?:(?:vcruntime|msvcp|concrt|vccorlib)\d+[a-z0-9_]*|ucrtbased?|api-ms-win-crt-[a-z0-9-]+)\.dll\s*$'
+          if ($dependencies -match $dynamicCrt) {
+            throw 'Release executable still depends on a dynamic Visual C++/UCRT runtime'
+          }
+
       - name: Package executable and checksums
         env:
           APP_VERSION: ${{ steps.version.outputs.version }}

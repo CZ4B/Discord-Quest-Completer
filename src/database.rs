@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 pub const DATABASE_URL: &str = "https://cdn.discordapp.com/detectables/games.json";
+const APPLICATIONS_URL: &str = "https://discord.com/api/v9/applications/public";
 const BUNDLED_DATABASE: &str = include_str!("../gamelist.json");
 const MAX_DATABASE_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -36,6 +37,8 @@ struct RawGame {
     name: String,
     #[serde(default)]
     icon_hash: Option<String>,
+    #[serde(default)]
+    icon: Option<String>,
     #[serde(default)]
     executables: Option<Vec<RawExecutable>>,
 }
@@ -110,7 +113,7 @@ pub fn parse(data: &str) -> Result<Vec<Game>> {
                 id,
                 search_name: entry.name.to_lowercase(),
                 name: entry.name,
-                icon_hash: entry.icon_hash,
+                icon_hash: entry.icon_hash.or(entry.icon),
                 executables,
             });
         }
@@ -147,6 +150,58 @@ pub fn download() -> Result<Vec<Game>> {
         bail!("database exceeds the 64 MiB download limit");
     }
     parse(&body)
+}
+
+fn application_ids(ids: &[String]) -> Result<String> {
+    if ids.is_empty()
+        || ids.len() > 20
+        || ids.iter().any(|id| {
+            id.is_empty() || id.len() > 20 || !id.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    {
+        bail!("quest contains invalid application IDs");
+    }
+    Ok(ids.join(","))
+}
+
+fn parse_quest_application(body: &str, ids: &[String]) -> Result<Game> {
+    let games =
+        parse(body).context("Discord returned no supported Windows executables for this app")?;
+    for id in ids {
+        if let Some(game) = games.iter().find(|game| &game.id == id) {
+            return Ok(game.clone());
+        }
+    }
+    bail!("Discord did not return a matching application for this quest")
+}
+
+pub fn download_quest_application(token: &str, ids: &[String]) -> Result<Game> {
+    let query = application_ids(ids)?;
+    let authorization = crate::quests::authorization(token)?;
+    let client = crate::quests::authenticated_client(Duration::from_secs(20))?;
+    let response = client
+        .get(APPLICATIONS_URL)
+        .query(&[("application_ids", query)])
+        .header(reqwest::header::AUTHORIZATION, authorization)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .send()
+        .context("Could not load application metadata from Discord")?;
+    match response.status().as_u16() {
+        200 => {}
+        401 => {
+            bail!("Discord rejected this token (401). Log out and reconnect with a valid token.")
+        }
+        403 => bail!("Discord denied access to this application's metadata (403)."),
+        429 => bail!("Discord rate limit reached (429). Wait before retrying."),
+        code => bail!("Could not load application metadata: HTTP {code}"),
+    }
+    const MAX_BYTES: u64 = 1024 * 1024;
+    let mut body = String::new();
+    response.take(MAX_BYTES + 1).read_to_string(&mut body)?;
+    if body.len() as u64 > MAX_BYTES {
+        bail!("Application metadata exceeds 1 MiB");
+    }
+    parse_quest_application(&body, ids)
 }
 
 #[cfg(test)]
@@ -215,5 +270,66 @@ mod tests {
         let games = bundled().unwrap();
         assert!(games.len() > 1000);
         assert!(games.iter().any(|g| g.matches("overwatch")));
+    }
+
+    #[test]
+    fn non_game_apps_are_resolved_from_api_metadata_without_name_or_type_allowlists() {
+        let response = r#"[
+            {"id":"555666777","name":"Design Studio","type":6,"icon":null,
+             "executables":[
+                {"os":"darwin","name":"Design Studio.app","is_launcher":false},
+                {"os":"win32","name":"tools/design-studio.exe","is_launcher":false}
+             ]},
+            {"id":"888999000","name":"Audio Editor","type":6,"icon":null,
+             "executables":[{"os":"win32","name":"audio-editor.exe"}]}
+        ]"#;
+        let ids = vec!["888999000".into(), "555666777".into()];
+        let app = parse_quest_application(response, &ids).unwrap();
+        assert_eq!(app.id, "888999000");
+        assert_eq!(app.name, "Audio Editor");
+        assert_eq!(app.executables[0].relative_path, "audio-editor.exe");
+        assert!(app.icon_hash.is_none());
+        let app = parse_quest_application(response, &["555666777".into()]).unwrap();
+        assert_eq!(app.name, "Design Studio");
+        assert_eq!(app.executables.len(), 1);
+        assert_eq!(app.executables[0].relative_path, "tools/design-studio.exe");
+        assert!(parse_quest_application(response, &["123456789".into()]).is_err());
+    }
+
+    #[test]
+    fn quest_apps_use_exact_ids_and_validated_windows_executables() {
+        let ids = vec!["1491208267928703226".into()];
+        let game = parse_quest_application(
+            r#"[
+            {"id":"9","name":"Unrelated","executables":[{"os":"win32","name":"other.exe"}]},
+            {"id":"1491208267928703226","name":"Firefox","icon":"hash","executables":[
+                {"os":"linux","name":"firefox"}, {"os":"win32","name":"../escape.exe"},
+                {"os":"win32","name":"firefox.exe"}]}
+        ]"#,
+            &ids,
+        )
+        .unwrap();
+        assert_eq!(game.name, "Firefox");
+        assert_eq!(game.id, ids[0]);
+        assert_eq!(game.executables.len(), 1);
+        assert_eq!(game.executables[0].relative_path, "firefox.exe");
+        assert_eq!(game.icon_hash.as_deref(), Some("hash"));
+        assert!(
+            parse_quest_application(
+                r#"[{"id":"9","name":"Other","executables":[{"os":"win32","name":"other.exe"}]}]"#,
+                &ids
+            )
+            .is_err()
+        );
+        assert!(
+            parse_quest_application(
+                r#"[{"id":"1491208267928703226","name":"Firefox","executables":null}]"#,
+                &ids
+            )
+            .is_err()
+        );
+        assert!(application_ids(&[]).is_err());
+        assert!(application_ids(&["1&extra=2".into()]).is_err());
+        assert_eq!(application_ids(&ids).unwrap(), ids[0]);
     }
 }

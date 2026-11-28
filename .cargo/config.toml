@@ -1,0 +1,7 @@
+# Match the Windows x64 release target locally and in CI. An explicit target
+# keeps these flags separate from host build scripts and procedural macros.
+[build]
+target = "x86_64-pc-windows-msvc"
+
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

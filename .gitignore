@@ -26,6 +26,8 @@ target/
 # Runtime directories if TEMP/TMP or LOCALAPPDATA points to the project
 /discord-quest-*/
 /DiscordQuestCompleter/cache/
+/DiscordQuestCompleter/credentials/
+*.dpapi
 
 # Legacy runtime files, caches, and logs
 /fake_games/
@@ -61,7 +63,8 @@ dqc.config
 .env.*
 !.env.example
 !.env.sample
-/.cargo
+/.cargo/*
+!/.cargo/config.toml
 
 # Operating-system metadata
 .DS_Store

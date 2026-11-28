@@ -10,16 +10,19 @@ build = "build.rs"
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22"
 eframe = { version = "0.33.3", default-features = false, features = ["default_fonts", "wgpu"] }
-image = { version = "0.25", default-features = false, features = ["ico", "png"] }
+image = { version = "0.25", default-features = false, features = ["ico", "png", "jpeg"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "native-tls"] }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+time = { version = "0.3.55", features = ["parsing", "local-offset"] }
 tempfile = "3"
+zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # eframe disables WGPU's platform defaults, so enable the Windows backend explicitly.
 wgpu = { version = "27", default-features = false, features = ["dx12"] }
 

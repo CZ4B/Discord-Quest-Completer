@@ -11,12 +11,21 @@ use std::{
 
 pub const MAX_DURATION: Duration = Duration::from_secs(24 * 60 * 60);
 
+#[derive(Clone, Debug)]
+pub struct QuestSession {
+    pub id: String,
+    pub name: String,
+    pub account_generation: u64,
+    pub remaining: Duration,
+}
+
 #[derive(Clone)]
 pub struct QueuedGame {
     pub id: u64,
     pub game: Game,
     pub executable: Executable,
     pub duration: Option<Duration>,
+    pub quest: Option<QuestSession>,
 }
 
 pub struct ActiveSession {
@@ -93,11 +102,96 @@ impl SessionQueue {
             game: game.clone(),
             executable: executable.clone(),
             duration,
+            quest: None,
         });
         if self.active.is_none() && !self.auto_advance {
             self.status = "Queue ready — press Start queue".into();
         }
         Ok(id)
+    }
+
+    pub fn contains_quest(&self, id: &str) -> bool {
+        self.active.as_ref().is_some_and(|active| {
+            active
+                .item
+                .quest
+                .as_ref()
+                .is_some_and(|quest| quest.id == id)
+        }) || self
+            .pending
+            .iter()
+            .any(|item| item.quest.as_ref().is_some_and(|quest| quest.id == id))
+    }
+
+    pub fn enqueue_quest(
+        &mut self,
+        game: &Game,
+        executable: &Executable,
+        quest: QuestSession,
+    ) -> Result<u64> {
+        validate_duration(quest.remaining)?;
+        if self.contains_quest(&quest.id) {
+            bail!("this quest is already running or queued");
+        }
+        let timeout = quest
+            .remaining
+            .saturating_add(Duration::from_secs(120))
+            .min(MAX_DURATION);
+        let id = self.enqueue(game, executable, timeout)?;
+        self.pending.back_mut().expect("just enqueued").quest = Some(quest);
+        Ok(id)
+    }
+
+    pub fn complete_quest(&mut self, id: &str, generation: u64) -> Result<bool> {
+        let Some(active) = &self.active else {
+            return Ok(false);
+        };
+        if !active
+            .item
+            .quest
+            .as_ref()
+            .is_some_and(|quest| quest.id == id && quest.account_generation == generation)
+        {
+            return Ok(false);
+        }
+        self.processes
+            .stop(&ProcessKey::new(&active.item.game, &active.item.executable))?;
+        self.active = None;
+        self.status = "Quest confirmed complete by Discord".into();
+        Ok(true)
+    }
+
+    pub fn fail_quest(&mut self, id: &str, generation: u64, reason: &str) -> Result<()> {
+        if self.active.as_ref().is_some_and(|active| {
+            active
+                .item
+                .quest
+                .as_ref()
+                .is_some_and(|quest| quest.id == id && quest.account_generation == generation)
+        }) {
+            self.stop()?;
+            self.status = format!("{reason} — queue paused");
+        }
+        Ok(())
+    }
+
+    pub fn retain_quest_account(&mut self, generation: u64) -> Result<()> {
+        self.pending.retain(|item| {
+            item.quest
+                .as_ref()
+                .is_none_or(|quest| quest.account_generation == generation)
+        });
+        if self.active.as_ref().is_some_and(|active| {
+            active
+                .item
+                .quest
+                .as_ref()
+                .is_some_and(|quest| quest.account_generation != generation)
+        }) {
+            self.stop()?;
+            self.status = "Quest stopped because the Discord account changed".into();
+        }
+        Ok(())
     }
 
     pub fn start_now(
@@ -151,6 +245,9 @@ impl SessionQueue {
 
     pub fn extend_active(&mut self, extra: Duration) -> Result<()> {
         if let Some(active) = &mut self.active {
+            if active.item.quest.is_some() {
+                bail!("quest timing is managed by Discord progress");
+            }
             let Some(current) = active.item.duration else {
                 bail!("this session has no timer");
             };
@@ -184,6 +281,9 @@ impl SessionQueue {
             validate_duration(duration)?;
         }
         if let Some(item) = self.pending.iter_mut().find(|item| item.id == id) {
+            if item.quest.is_some() {
+                bail!("quest session duration is managed by Discord progress");
+            }
             item.duration = duration;
         }
         Ok(())
@@ -197,19 +297,39 @@ impl SessionQueue {
         }
         if let Some(active) = &self.active {
             let key = ProcessKey::new(&active.item.game, &active.item.executable);
-            if !self.processes.running().contains_key(&key) {
-                self.active = None;
-                self.status = "Game window closed".into();
-            } else if active
+            let expired = active
                 .remaining()
-                .is_some_and(|remaining| remaining.is_zero())
-            {
+                .is_some_and(|remaining| remaining.is_zero());
+            if !self.processes.running().contains_key(&key) {
+                if active.item.quest.is_some() {
+                    self.auto_advance = false;
+                }
+                let quest = active.item.quest.is_some();
+                self.active = None;
+                self.status = if quest && expired {
+                    "Quest completion not confirmed before the time limit — queue paused"
+                } else if quest {
+                    "Quest window closed before completion was confirmed — queue paused"
+                } else {
+                    "Game window closed"
+                }
+                .into();
+            } else if expired {
                 if let Err(error) = self.processes.stop(&key) {
                     self.auto_advance = false;
                     return Err(error);
                 }
+                let quest = active.item.quest.is_some();
+                if quest {
+                    self.auto_advance = false;
+                }
                 self.active = None;
-                self.status = "Session completed".into();
+                self.status = if quest {
+                    "Quest completion not confirmed before the time limit — queue paused"
+                } else {
+                    "Session completed"
+                }
+                .into();
             }
         }
         if self.active.is_none() && self.auto_advance {
@@ -300,6 +420,98 @@ pub fn format_duration(duration: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn quest_fixture() -> (Game, QuestSession) {
+        let game = crate::database::parse(
+            r#"[{"id":"1","name":"Firefox","executables":[{"os":"win32","name":"firefox.exe"}]}]"#,
+        )
+        .unwrap()
+        .remove(0);
+        let quest = QuestSession {
+            id: "q1".into(),
+            name: "Firefox quest".into(),
+            account_generation: 7,
+            remaining: Duration::from_secs(900),
+        };
+        (game, quest)
+    }
+
+    #[test]
+    fn quest_queue_preserves_metadata_and_prevents_duplicate_or_manual_timers() {
+        let (game, quest) = quest_fixture();
+        let mut queue = SessionQueue::new(ProcessManager::new().unwrap());
+        let id = queue
+            .enqueue_quest(&game, &game.executables[0], quest.clone())
+            .unwrap();
+        assert!(
+            queue
+                .enqueue_quest(&game, &game.executables[0], quest)
+                .is_err()
+        );
+        assert_eq!(queue.pending()[0].duration.unwrap().as_secs(), 1020);
+        assert_eq!(
+            queue.pending()[0]
+                .quest
+                .as_ref()
+                .unwrap()
+                .account_generation,
+            7
+        );
+        assert!(queue.set_duration(id, None).is_err());
+        assert!(!queue.is_advancing());
+    }
+
+    #[test]
+    fn confirmed_completion_only_finishes_the_matching_account_and_quest() {
+        let (game, quest) = quest_fixture();
+        let mut queue = SessionQueue::new(ProcessManager::new().unwrap());
+        queue
+            .enqueue_quest(&game, &game.executables[0], quest)
+            .unwrap();
+        queue
+            .enqueue(&game, &game.executables[0], Duration::from_secs(60))
+            .unwrap();
+        queue.active = Some(ActiveSession {
+            item: queue.pending.pop_front().unwrap(),
+            started: Instant::now(),
+        });
+        queue.auto_advance = true;
+        assert!(!queue.complete_quest("other", 7).unwrap());
+        assert!(!queue.complete_quest("q1", 8).unwrap());
+        assert!(queue.active().is_some());
+        assert!(queue.complete_quest("q1", 7).unwrap());
+        assert!(queue.active().is_none());
+        assert!(queue.is_advancing());
+        assert_eq!(queue.pending().len(), 1);
+    }
+
+    #[test]
+    fn unconfirmed_exit_and_account_change_pause_without_losing_library_jobs() {
+        let (game, quest) = quest_fixture();
+        let mut queue = SessionQueue::new(ProcessManager::new().unwrap());
+        queue
+            .enqueue_quest(&game, &game.executables[0], quest.clone())
+            .unwrap();
+        queue
+            .enqueue(&game, &game.executables[0], Duration::from_secs(60))
+            .unwrap();
+        queue.active = Some(ActiveSession {
+            item: queue.pending.pop_front().unwrap(),
+            started: Instant::now(),
+        });
+        queue.auto_advance = true;
+        queue.tick().unwrap();
+        assert!(queue.active().is_none());
+        assert!(!queue.is_advancing());
+        assert!(queue.status().contains("before completion was confirmed"));
+        assert_eq!(queue.pending().len(), 1);
+        queue
+            .enqueue_quest(&game, &game.executables[0], quest)
+            .unwrap();
+        queue.retain_quest_account(8).unwrap();
+        assert_eq!(queue.pending().len(), 1);
+        assert!(queue.pending()[0].quest.is_none());
+    }
 
     #[test]
     fn durations_are_bounded_and_countdown_rounds_up() {

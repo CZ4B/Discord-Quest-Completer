@@ -44,7 +44,6 @@ impl Options {
                     )
                 }
                 Some("--diagnose") => options.diagnose = true,
-                // Accepted for compatibility with earlier launcher builds.
                 Some("--show-game-window") => {}
                 Some("--help" | "-h") => options.help = true,
                 _ => bail!("unknown argument: {}", arg.to_string_lossy()),
@@ -113,8 +112,6 @@ fn run() -> Result<()> {
     }
     let native_options = eframe::NativeOptions {
         viewport,
-        // WGPU uses DirectX on Windows, avoiding an OpenGL requirement on older
-        // drivers, Remote Desktop sessions, and virtual machines.
         renderer: eframe::Renderer::Wgpu,
         centered: true,
         ..Default::default()
