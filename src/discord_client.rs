@@ -1,5 +1,3 @@
-//! Public stable-release metadata for quest catalog compatibility. No account
-//! token or user session properties are accepted by this module.
 use std::{
     io::Read,
     sync::Mutex,

@@ -1,4 +1,3 @@
-//! Opt-in, current-Windows-user DPAPI storage. No plaintext fallback or app-managed key.
 use anyhow::{Context, Result, bail};
 use std::{
     fs,
@@ -94,6 +93,29 @@ fn validate(token: &str) -> Result<()> {
 
 #[cfg(windows)]
 fn crypt(bytes: &[u8], encrypt: bool) -> Result<Zeroizing<Vec<u8>>> {
+    crypt_with_entropy(
+        bytes,
+        encrypt,
+        Some(b"DiscordQuestCompleter/remember-login/v1"),
+    )
+}
+
+#[cfg(windows)]
+pub(crate) fn unprotect_discord_key(bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    crypt_with_entropy(bytes, false, None)
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn protect_test_discord_key(bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    crypt_with_entropy(bytes, true, None)
+}
+
+#[cfg(windows)]
+fn crypt_with_entropy(
+    bytes: &[u8],
+    encrypt: bool,
+    extra: Option<&[u8]>,
+) -> Result<Zeroizing<Vec<u8>>> {
     use windows_sys::Win32::{
         Foundation::LocalFree,
         Security::Cryptography::{
@@ -101,15 +123,17 @@ fn crypt(bytes: &[u8], encrypt: bool) -> Result<Zeroizing<Vec<u8>>> {
         },
     };
     use zeroize::Zeroize;
-    const ENTROPY: &[u8] = b"DiscordQuestCompleter/remember-login/v1";
     let input = CRYPT_INTEGER_BLOB {
         cbData: bytes.len().try_into()?,
         pbData: bytes.as_ptr().cast_mut(),
     };
-    let entropy = CRYPT_INTEGER_BLOB {
-        cbData: ENTROPY.len() as u32,
-        pbData: ENTROPY.as_ptr().cast_mut(),
-    };
+    let entropy = extra.map(|bytes| CRYPT_INTEGER_BLOB {
+        cbData: bytes.len() as u32,
+        pbData: bytes.as_ptr().cast_mut(),
+    });
+    let entropy_ptr = entropy
+        .as_ref()
+        .map_or(std::ptr::null(), |blob| blob as *const _);
     struct Buffer(CRYPT_INTEGER_BLOB);
     impl Drop for Buffer {
         fn drop(&mut self) {
@@ -130,7 +154,7 @@ fn crypt(bytes: &[u8], encrypt: bool) -> Result<Zeroizing<Vec<u8>>> {
             CryptProtectData(
                 &input,
                 std::ptr::null(),
-                &entropy,
+                entropy_ptr,
                 std::ptr::null(),
                 std::ptr::null(),
                 CRYPTPROTECT_UI_FORBIDDEN,
@@ -140,7 +164,7 @@ fn crypt(bytes: &[u8], encrypt: bool) -> Result<Zeroizing<Vec<u8>>> {
             CryptUnprotectData(
                 &input,
                 std::ptr::null_mut(),
-                &entropy,
+                entropy_ptr,
                 std::ptr::null(),
                 std::ptr::null(),
                 CRYPTPROTECT_UI_FORBIDDEN,

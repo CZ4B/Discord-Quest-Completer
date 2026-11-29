@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use discord_quest_completer::{
-    APP_NAME, database,
+    APP_NAME, cdp, database,
     process::{ProcessManager, legacy_ghost_title},
 };
 use eframe::egui;
@@ -18,6 +18,8 @@ struct Options {
     database: Option<PathBuf>,
     ghost: Option<String>,
     diagnose: bool,
+    restore_discord_normal: Option<u16>,
+    restore_channel: Option<cdp::DiscordChannel>,
     help: bool,
 }
 
@@ -44,6 +46,25 @@ impl Options {
                     )
                 }
                 Some("--diagnose") => options.diagnose = true,
+                Some("--restore-discord-normal") => {
+                    let raw = args
+                        .next()
+                        .context("--restore-discord-normal requires a CDP port")?
+                        .into_string()
+                        .map_err(|_| anyhow::anyhow!("CDP port must be valid UTF-8"))?;
+                    let port: u16 = raw
+                        .parse()
+                        .with_context(|| format!("invalid CDP port: {raw}"))?;
+                    options.restore_discord_normal = Some(port);
+                }
+                Some("--channel") => {
+                    let raw = args
+                        .next()
+                        .context("--channel requires a Discord channel name")?
+                        .into_string()
+                        .map_err(|_| anyhow::anyhow!("channel name must be valid UTF-8"))?;
+                    options.restore_channel = cdp::DiscordChannel::from_str_lossy(&raw);
+                }
                 Some("--show-game-window") => {}
                 Some("--help" | "-h") => options.help = true,
                 _ => bail!("unknown argument: {}", arg.to_string_lossy()),
@@ -70,6 +91,10 @@ fn run() -> Result<()> {
             "DISCORD QUEST COMPLETER {}\n\nUsage: DiscordQuestCompleter [--offline] [--database PATH]\n       DiscordQuestCompleter --diagnose [--database PATH]\n\n--offline       Use the bundled database; disable all network requests\n--database PATH Use a local Discord-format game database\n--diagnose      Validate database and embedded assets without opening the UI\n--help          Show this help",
             discord_quest_completer::VERSION
         );
+        return Ok(());
+    }
+    if let Some(port) = options.restore_discord_normal {
+        let _ = cdp::restore_discord_normal_mode(port, options.restore_channel)?;
         return Ok(());
     }
     if options.diagnose {
@@ -142,8 +167,12 @@ fn run() -> Result<()> {
 }
 
 fn main() {
-    let headless =
-        std::env::args_os().any(|arg| matches!(arg.to_str(), Some("--diagnose" | "--help" | "-h")));
+    let headless = std::env::args_os().any(|arg| {
+        matches!(
+            arg.to_str(),
+            Some("--diagnose" | "--restore-discord-normal" | "--help" | "-h")
+        )
+    });
     if let Err(error) = run() {
         eprintln!("{APP_NAME}: {error:#}");
         #[cfg(windows)]

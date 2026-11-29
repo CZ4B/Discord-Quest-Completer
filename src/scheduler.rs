@@ -1,4 +1,3 @@
-//! Single active game with per-item durations and a FIFO queue.
 use crate::{
     database::{Executable, Game},
     process::{ProcessKey, ProcessManager},

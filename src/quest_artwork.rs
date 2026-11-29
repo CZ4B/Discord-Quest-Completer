@@ -1,4 +1,3 @@
-//! Public Discord quest images, loaded on demand with a bounded worker pool.
 use eframe::egui::{self, ColorImage, TextureHandle};
 use std::{
     collections::HashMap,

@@ -14,15 +14,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-const BG: Color32 = Color32::from_rgb(13, 16, 23);
-const SURFACE: Color32 = Color32::from_rgb(20, 24, 34);
-const RAISED: Color32 = Color32::from_rgb(27, 32, 45);
-const BORDER: Color32 = Color32::from_rgb(39, 46, 62);
-const TEXT: Color32 = Color32::from_rgb(235, 239, 249);
-const MUTED: Color32 = Color32::from_rgb(139, 150, 173);
-const ACCENT: Color32 = Color32::from_rgb(151, 132, 255);
-const GREEN: Color32 = Color32::from_rgb(94, 218, 173);
-const RED: Color32 = Color32::from_rgb(255, 139, 154);
+const BG: Color32 = Color32::from_rgb(11, 13, 20);
+const SURFACE: Color32 = Color32::from_rgb(18, 21, 32);
+const RAISED: Color32 = Color32::from_rgb(26, 30, 46);
+const BORDER: Color32 = Color32::from_rgb(38, 44, 66);
+const TEXT: Color32 = Color32::from_rgb(241, 244, 252);
+const MUTED: Color32 = Color32::from_rgb(142, 152, 178);
+const ACCENT: Color32 = Color32::from_rgb(124, 131, 255);
+const BLURPLE: Color32 = Color32::from_rgb(88, 101, 242);
+const GREEN: Color32 = Color32::from_rgb(62, 217, 163);
+const RED: Color32 = Color32::from_rgb(248, 113, 133);
 
 #[path = "quest_menu.rs"]
 mod quest_menu;
@@ -268,31 +269,31 @@ impl Launcher {
     fn header(&self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.horizontal(|ui| {
             let (rect, response) = ui.allocate_exact_size(
-                egui::vec2((ui.available_width() - 140.0).max(0.0), 54.0),
+                egui::vec2((ui.available_width() - 140.0).max(0.0), 46.0),
                 egui::Sense::click_and_drag(),
             );
             let p = ui.painter();
             p.image(
                 self.application_icon.id(),
-                egui::Rect::from_min_size(rect.min + egui::vec2(0.0, 5.0), egui::vec2(44.0, 44.0)),
+                egui::Rect::from_min_size(rect.min + egui::vec2(0.0, 4.0), egui::vec2(38.0, 38.0)),
                 egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
                 Color32::WHITE,
             );
-            let x = rect.left() + 60.0;
+            let x = rect.left() + 52.0;
             draw_text(
                 p,
                 egui::pos2(x, rect.top() + 4.0),
-                APP_NAME,
-                22.0,
+                "Discord Quest Completer",
+                20.0,
                 TEXT,
                 rect.width() - 60.0,
                 true,
             );
             draw_text(
                 p,
-                egui::pos2(x, rect.top() + 34.0),
-                "Your game library. Your sessions. One place.",
-                12.0,
+                egui::pos2(x, rect.top() + 29.0),
+                "Your library, quests, and sessions",
+                11.0,
                 MUTED,
                 rect.width() - 60.0,
                 false,
@@ -304,26 +305,20 @@ impl Launcher {
                 let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
             }
-            if ui
-                .add_sized([36.0, 32.0], egui::Button::new("—").frame(false))
+            if window_control_button(ui, "—", 13.0, false)
                 .on_hover_text("Minimize")
                 .clicked()
             {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             }
-            if ui
-                .add_sized([36.0, 32.0], egui::Button::new("□").frame(false))
+            if window_control_button(ui, "□", 13.0, false)
                 .on_hover_text("Maximize / restore")
                 .clicked()
             {
                 let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
             }
-            if ui
-                .add_sized(
-                    [36.0, 32.0],
-                    egui::Button::new(RichText::new("×").size(22.0)).frame(false),
-                )
+            if window_control_button(ui, "×", 19.0, true)
                 .on_hover_text("Close and stop all sessions")
                 .clicked()
             {
@@ -413,18 +408,34 @@ impl Launcher {
                             );
                             let p = ui.painter();
                             let fill = if selected {
-                                Color32::from_rgb(43, 38, 68)
+                                Color32::from_rgb(33, 37, 64)
                             } else if response.hovered() {
-                                RAISED
+                                Color32::from_rgb(24, 28, 44)
                             } else {
                                 SURFACE
                             };
-                            p.rect_filled(rect, 9.0, fill);
+                            let row_rect = rect.shrink2(egui::vec2(0.0, 2.0));
+                            p.rect_filled(row_rect, 11.0, fill);
                             if selected {
                                 p.rect_stroke(
-                                    rect,
-                                    9.0,
-                                    egui::Stroke::new(1.0_f32, Color32::from_rgb(85, 69, 137)),
+                                    row_rect,
+                                    11.0,
+                                    egui::Stroke::new(1.0_f32, Color32::from_rgb(92, 102, 224)),
+                                    egui::StrokeKind::Inside,
+                                );
+                                p.rect_filled(
+                                    egui::Rect::from_min_size(
+                                        egui::pos2(row_rect.left() + 3.0, row_rect.top() + 14.0),
+                                        egui::vec2(3.0, row_rect.height() - 28.0),
+                                    ),
+                                    2.0,
+                                    ACCENT,
+                                );
+                            } else if response.hovered() {
+                                p.rect_stroke(
+                                    row_rect,
+                                    11.0,
+                                    egui::Stroke::new(1.0_f32, BORDER),
                                     egui::StrokeKind::Inside,
                                 );
                             }
@@ -535,13 +546,17 @@ impl Launcher {
                                     .char_limit(2),
                             );
                             ui.label(RichText::new("sec").size(11.0).color(MUTED));
-                            if ui.available_width() > 115.0 {
+                            if ui.available_width() > 145.0 {
                                 if ui.small_button("15m").clicked() {
                                     self.duration_minutes = "15".into();
                                     self.duration_seconds.clear();
                                 }
                                 if ui.small_button("30m").clicked() {
                                     self.duration_minutes = "30".into();
+                                    self.duration_seconds.clear();
+                                }
+                                if ui.small_button("1h").clicked() {
+                                    self.duration_minutes = "60".into();
                                     self.duration_seconds.clear();
                                 }
                             }
@@ -576,13 +591,20 @@ impl Launcher {
                             let running = self.scheduler.processes().running().contains_key(&key);
                             egui::Frame::new()
                                 .fill(if running {
-                                    Color32::from_rgb(22, 41, 39)
+                                    Color32::from_rgb(18, 39, 36)
                                 } else {
                                     RAISED
                                 })
-                                .corner_radius(10)
-                                .inner_margin(10)
-                                .stroke(egui::Stroke::new(1.0_f32, BORDER))
+                                .corner_radius(12)
+                                .inner_margin(12)
+                                .stroke(egui::Stroke::new(
+                                    1.0_f32,
+                                    if running {
+                                        Color32::from_rgb(48, 152, 118)
+                                    } else {
+                                        BORDER
+                                    },
+                                ))
                                 .show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
                                     ui.horizontal(|ui| {
@@ -627,6 +649,10 @@ impl Launcher {
                                         {
                                             let result = if running {
                                                 self.scheduler.stop()
+                                            } else if self.quest_menu.has_active_runner() {
+                                                Err(anyhow::anyhow!(
+                                                    "Stop the active video or activity quest before starting a game session"
+                                                ))
                                             } else {
                                                 self.scheduler.start_now(&game, exe, duration)
                                             };
@@ -1208,6 +1234,9 @@ impl Launcher {
         if self.offline || launch.quest.account_generation != self.quest_menu.account_generation() {
             bail!("Connect the same Discord account before starting this quest");
         }
+        if self.quest_menu.has_active_runner() {
+            bail!("Stop the active video or activity quest before starting a desktop quest");
+        }
         launch.quest.remaining = self
             .quest_menu
             .quest(&launch.quest.id)
@@ -1388,10 +1417,19 @@ impl Launcher {
     }
 }
 
+impl Drop for Launcher {
+    fn drop(&mut self) {
+        self.quest_menu.stop_active_runner(false);
+        self.quest_menu.trigger_cdp_restore_on_exit();
+    }
+}
+
 impl eframe::App for Launcher {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.receive();
         self.quest_menu.receive();
+        self.quest_menu
+            .poll_runner(ctx, self.offline, !self.scheduler.is_idle());
         if let Err(error) = self.monitor_quests(ctx) {
             self.error = Some(format!("{error:#}"));
             self.scheduler.pause();
@@ -1422,30 +1460,42 @@ impl eframe::App for Launcher {
             .frame(
                 egui::Frame::new()
                     .fill(BG)
-                    .inner_margin(egui::Margin::symmetric(26, 14)),
+                    .inner_margin(egui::Margin::symmetric(26, 12)),
             )
             .show(ctx, |ui| {
                 self.header(ui, ctx);
-                ui.add_space(8.0);
+                ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.show_quests, false, "Game library");
-                    ui.selectable_value(&mut self.show_quests, true, "My quests");
-                    ui.toggle_value(
-                        &mut self.show_queue,
-                        format!(
-                            "Queue · {}",
-                            self.scheduler.pending().len()
-                                + usize::from(self.scheduler.active().is_some())
-                        ),
-                    )
-                    .on_hover_text("Show or hide the active session and waiting items");
+                    egui::Frame::new()
+                        .fill(SURFACE)
+                        .stroke(egui::Stroke::new(1.0_f32, BORDER))
+                        .corner_radius(11)
+                        .inner_margin(egui::Margin::same(3))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if navigation_tab(ui, "Game library", !self.show_quests).clicked() {
+                                self.show_quests = false;
+                            }
+                            if navigation_tab(ui, "My quests", self.show_quests).clicked() {
+                                self.show_quests = true;
+                            }
+                        });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let count = self.scheduler.pending().len()
+                            + usize::from(self.scheduler.active().is_some());
+                        let active = self.scheduler.active().is_some();
+                        if queue_pill_button(ui, count, active, self.show_queue).clicked() {
+                            self.show_queue = !self.show_queue;
+                        }
+                    });
                 });
             });
         egui::TopBottomPanel::bottom("footer")
             .frame(
                 egui::Frame::new()
                     .fill(BG)
-                    .inner_margin(egui::Margin::symmetric(26, 12)),
+                    .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(24, 28, 42)))
+                    .inner_margin(egui::Margin::symmetric(26, 10)),
             )
             .show(ctx, |ui| self.footer(ui, ctx));
         if self.show_queue {
@@ -1591,6 +1641,17 @@ impl eframe::App for Launcher {
                         )));
                     }
                 });
+            let screen = ctx.content_rect();
+            ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new("window_border"),
+            ))
+            .rect_stroke(
+                screen,
+                0.0,
+                egui::Stroke::new(1.0_f32, BORDER),
+                egui::StrokeKind::Inside,
+            );
         }
     }
 }
@@ -1623,25 +1684,25 @@ fn badge(ui: &mut egui::Ui, text: &str, bg: Color32, color: Color32) {
         });
 }
 fn action_button(text: &str, stop: bool) -> egui::Button<'_> {
-    egui::Button::new(
-        RichText::new(text)
-            .size(12.0)
-            .color(if stop { RED } else { Color32::WHITE }),
-    )
-    .fill(if stop {
-        Color32::from_rgb(61, 36, 46)
+    egui::Button::new(RichText::new(text).size(12.0).strong().color(if stop {
+        RED
     } else {
-        Color32::from_rgb(119, 96, 226)
+        Color32::WHITE
+    }))
+    .fill(if stop {
+        Color32::from_rgb(56, 30, 40)
+    } else {
+        BLURPLE
     })
     .stroke(egui::Stroke::new(
         1.0_f32,
         if stop {
-            Color32::from_rgb(91, 49, 61)
+            Color32::from_rgb(108, 52, 68)
         } else {
-            Color32::from_rgb(145, 123, 250)
+            Color32::from_rgb(122, 134, 255)
         },
     ))
-    .corner_radius(8)
+    .corner_radius(9)
 }
 fn draw_text(
     p: &egui::Painter,
@@ -1710,6 +1771,147 @@ fn number(value: usize) -> String {
     }
     result
 }
+fn window_control_button(
+    ui: &mut egui::Ui,
+    symbol: &str,
+    size: f32,
+    danger: bool,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(34.0, 30.0), egui::Sense::click());
+    let hovered = response.hovered();
+    if hovered {
+        let fill = if danger {
+            Color32::from_rgb(190, 52, 72)
+        } else {
+            RAISED
+        };
+        ui.painter().rect_filled(rect, 8.0, fill);
+    }
+    let color = if hovered && danger {
+        Color32::WHITE
+    } else if hovered {
+        TEXT
+    } else {
+        MUTED
+    };
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        symbol,
+        FontId::proportional(size),
+        color,
+    );
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn navigation_tab(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(118.0, 32.0), egui::Sense::click());
+    if selected {
+        ui.painter()
+            .rect_filled(rect, 8.0, Color32::from_rgb(38, 43, 72));
+        ui.painter().rect_stroke(
+            rect,
+            8.0,
+            egui::Stroke::new(1.0_f32, Color32::from_rgb(88, 101, 242)),
+            egui::StrokeKind::Inside,
+        );
+    } else if response.hovered() {
+        ui.painter().rect_filled(rect, 8.0, RAISED);
+    }
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        FontId::new(
+            13.0,
+            if selected {
+                FontFamily::Name("heading".into())
+            } else {
+                FontFamily::Proportional
+            },
+        ),
+        if selected { TEXT } else { MUTED },
+    );
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn queue_pill_button(
+    ui: &mut egui::Ui,
+    count: usize,
+    active: bool,
+    selected: bool,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(106.0, 34.0), egui::Sense::click());
+    let fill = if selected {
+        Color32::from_rgb(38, 43, 72)
+    } else if response.hovered() {
+        RAISED
+    } else {
+        SURFACE
+    };
+    let stroke = if selected {
+        BLURPLE
+    } else if active {
+        Color32::from_rgb(48, 152, 118)
+    } else {
+        BORDER
+    };
+    ui.painter().rect_filled(rect, 10.0, fill);
+    ui.painter().rect_stroke(
+        rect,
+        10.0,
+        egui::Stroke::new(1.0_f32, stroke),
+        egui::StrokeKind::Inside,
+    );
+    let dot_color = if active { GREEN } else { MUTED };
+    ui.painter().circle_filled(
+        egui::pos2(rect.left() + 14.0, rect.center().y),
+        3.5,
+        dot_color,
+    );
+    ui.painter().text(
+        egui::pos2(rect.left() + 25.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        "Queue",
+        FontId::new(
+            12.5,
+            if selected {
+                FontFamily::Name("heading".into())
+            } else {
+                FontFamily::Proportional
+            },
+        ),
+        if selected || active { TEXT } else { MUTED },
+    );
+    let badge_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.right() - 18.0, rect.center().y),
+        egui::vec2(22.0, 18.0),
+    );
+    let badge_fill = if active {
+        Color32::from_rgb(24, 62, 50)
+    } else if count > 0 {
+        Color32::from_rgb(46, 52, 92)
+    } else {
+        RAISED
+    };
+    let badge_text = if active {
+        GREEN
+    } else if count > 0 {
+        ACCENT
+    } else {
+        MUTED
+    };
+    ui.painter().rect_filled(badge_rect, 9.0, badge_fill);
+    ui.painter().text(
+        badge_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        count.to_string(),
+        FontId::proportional(11.0),
+        badge_text,
+    );
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 fn configure_style(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     if let Ok(data) = std::fs::read("C:/Windows/Fonts/segoeui.ttf") {
@@ -1738,27 +1940,55 @@ fn configure_style(ctx: &egui::Context) {
     style.visuals = egui::Visuals::dark();
     style.visuals.override_text_color = Some(TEXT);
     style.visuals.panel_fill = BG;
-    style.visuals.window_fill = SURFACE;
-    style.visuals.extreme_bg_color = BG;
+    style.visuals.window_fill = Color32::from_rgb(20, 23, 35);
+    style.visuals.window_corner_radius = 14.into();
+    style.visuals.window_stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(52, 60, 90));
+    style.visuals.window_shadow = egui::Shadow {
+        offset: [0, 10],
+        blur: 28,
+        spread: 0,
+        color: Color32::from_black_alpha(150),
+    };
+    style.visuals.popup_shadow = egui::Shadow {
+        offset: [0, 8],
+        blur: 20,
+        spread: 0,
+        color: Color32::from_black_alpha(130),
+    };
+    style.visuals.menu_corner_radius = 11.into();
+    style.visuals.extreme_bg_color = Color32::from_rgb(12, 14, 22);
     style.visuals.faint_bg_color = RAISED;
     style.visuals.hyperlink_color = ACCENT;
-    style.visuals.selection.bg_fill = Color32::from_rgb(76, 61, 128);
+    style.visuals.selection.bg_fill = Color32::from_rgb(70, 79, 185);
+    style.visuals.selection.stroke = egui::Stroke::new(1.0_f32, ACCENT);
+    style.visuals.widgets.noninteractive.bg_fill = SURFACE;
+    style.visuals.widgets.noninteractive.weak_bg_fill = SURFACE;
     style.visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
     style.visuals.widgets.inactive.bg_fill = RAISED;
+    style.visuals.widgets.inactive.weak_bg_fill = RAISED;
     style.visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
-    style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(52, 47, 77);
+    style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(37, 42, 64);
+    style.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(37, 42, 64);
     style.visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
-    style.visuals.widgets.active.bg_fill = Color32::from_rgb(74, 59, 121);
+    style.visuals.widgets.active.bg_fill = BLURPLE;
+    style.visuals.widgets.active.weak_bg_fill = BLURPLE;
+    style.visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
+    style.visuals.widgets.open.bg_fill = Color32::from_rgb(36, 42, 72);
+    style.visuals.widgets.open.weak_bg_fill = Color32::from_rgb(36, 42, 72);
+    style.visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, BLURPLE);
     for widget in [
         &mut style.visuals.widgets.noninteractive,
         &mut style.visuals.widgets.inactive,
         &mut style.visuals.widgets.hovered,
         &mut style.visuals.widgets.active,
+        &mut style.visuals.widgets.open,
     ] {
-        widget.corner_radius = 8.into();
+        widget.corner_radius = 9.into();
     }
     style.spacing.item_spacing = egui::vec2(10.0, 8.0);
-    style.spacing.button_padding = egui::vec2(10.0, 6.0);
+    style.spacing.button_padding = egui::vec2(14.0, 7.0);
+    style.spacing.interact_size.y = 32.0;
+    style.animation_time = 0.12;
     style.spacing.scroll.bar_width = 5.0;
     style
         .text_styles

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 pub const QUESTS_URL: &str = "https://discord.com/api/v9/quests/@me";
+const QUEST_HOME_REFERER: &str = "https://discord.com/quest-home";
 const MAX_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Default, Deserialize)]
@@ -308,11 +309,116 @@ impl Quest {
     }
 
     pub fn has_video_task(&self) -> bool {
-        self.tasks().is_some_and(|config| {
-            config
-                .tasks
-                .keys()
-                .any(|kind| kind == "WATCH_VIDEO" || kind.starts_with("WATCH_VIDEO_"))
+        self.video_task().is_some()
+    }
+
+    pub fn video_task(&self) -> Option<(&str, &Task)> {
+        let tasks = &self.tasks()?.tasks;
+        tasks
+            .get("WATCH_VIDEO")
+            .map(|task| ("WATCH_VIDEO", task))
+            .or_else(|| {
+                tasks
+                    .iter()
+                    .find(|(kind, _)| kind.starts_with("WATCH_VIDEO_"))
+                    .map(|(kind, task)| (kind.as_str(), task))
+            })
+    }
+
+    pub fn video_progress_plan(&self, now: OffsetDateTime) -> Result<VideoTaskPlan> {
+        match self.status(now) {
+            Status::Available => bail!("Accept this quest first using Accept Quest"),
+            Status::Expired => bail!("This quest has expired"),
+            Status::Upcoming => bail!("This quest has not started yet"),
+            Status::Completed | Status::Claimed => bail!("This quest is already complete"),
+            Status::InProgress => {}
+        }
+        if self.tasks().is_some_and(|config| {
+            config.join_operator.eq_ignore_ascii_case("and") && config.tasks.len() > 1
+        }) {
+            bail!("This quest requires additional tasks beyond watching the video");
+        }
+        let (task_key, task) = self
+            .video_task()
+            .context("this quest does not contain a video task")?;
+        if !task.target.is_finite() || task.target <= 0.0 || task.target > 86400.0 {
+            bail!("video quest duration must be between 1 second and 24 hours");
+        }
+        let target_seconds = task.target.ceil() as u32;
+        let current_seconds = self
+            .progress(task_key)
+            .max(
+                self.user_status
+                    .as_ref()
+                    .and_then(|user| {
+                        user.progress
+                            .iter()
+                            .filter(|(kind, _)| {
+                                kind.as_str() == "WATCH_VIDEO" || kind.starts_with("WATCH_VIDEO_")
+                            })
+                            .map(|(_, progress)| progress.value)
+                            .fold(None, |best: Option<f64>, val| {
+                                Some(best.map_or(val, |prev| prev.max(val)))
+                            })
+                    })
+                    .unwrap_or(0.0),
+            )
+            .clamp(0.0, target_seconds as f64);
+        Ok(VideoTaskPlan {
+            task_key: task_key.to_owned(),
+            target_seconds,
+            current_seconds,
+        })
+    }
+
+    pub fn activity_achievement_plan(&self, now: OffsetDateTime) -> Result<ActivityTaskPlan> {
+        match self.status(now) {
+            Status::Available => bail!("Accept this quest first using Accept Quest"),
+            Status::Expired => bail!("This quest has expired"),
+            Status::Upcoming => bail!("This quest has not started yet"),
+            Status::Completed | Status::Claimed => bail!("This quest is already complete"),
+            Status::InProgress => {}
+        }
+        if self.tasks().is_some_and(|config| {
+            config.join_operator.eq_ignore_ascii_case("and") && config.tasks.len() > 1
+        }) {
+            bail!("This quest requires additional tasks beyond the activity achievement");
+        }
+        let task = self
+            .tasks()
+            .and_then(|config| config.tasks.get("ACHIEVEMENT_IN_ACTIVITY"))
+            .context("this quest does not contain an ACHIEVEMENT_IN_ACTIVITY task")?;
+        let total_checkpoints = if task.target.is_finite() && task.target >= 1.0 {
+            task.target.round().min(100.0) as u32
+        } else {
+            3
+        };
+        let current_value = self
+            .user_status
+            .as_ref()
+            .and_then(|user| {
+                user.progress
+                    .get("ACHIEVEMENT_IN_ACTIVITY")
+                    .or_else(|| user.progress.values().next())
+                    .map(|progress| progress.value)
+            })
+            .unwrap_or(0.0);
+        let completed_checkpoints = (current_value.max(0.0).floor() as u32).min(total_checkpoints);
+        if completed_checkpoints >= total_checkpoints {
+            bail!(
+                "Activity quest already has all checkpoints submitted. Refresh quests or claim the reward in Discord."
+            );
+        }
+        let application_id = task
+            .applications
+            .first()
+            .map(|app| app.id.trim().to_owned())
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| self.config.application.id.trim().to_owned());
+        Ok(ActivityTaskPlan {
+            application_id,
+            completed_checkpoints,
+            total_checkpoints,
         })
     }
 
@@ -433,6 +539,20 @@ impl Quest {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct VideoTaskPlan {
+    pub task_key: String,
+    pub target_seconds: u32,
+    pub current_seconds: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActivityTaskPlan {
+    pub application_id: String,
+    pub completed_checkpoints: u32,
+    pub total_checkpoints: u32,
+}
+
 pub fn parse(body: &str) -> Result<QuestList> {
     serde_json::from_str(body).context("Discord returned an invalid quest response")
 }
@@ -480,6 +600,7 @@ pub fn fetch(token: &str) -> Result<QuestList> {
             "X-Super-Properties",
             crate::discord_client::quest_properties(),
         )
+        .header(reqwest::header::REFERER, QUEST_HOME_REFERER)
         .send()
         .context("Could not connect to Discord")?;
     check_status(response.status())?;
@@ -502,11 +623,7 @@ struct EnrollmentBody<'a> {
     traffic_metadata_sealed: Option<&'a str>,
 }
 
-fn enrollment_request(
-    token: &str,
-    quest_id: &str,
-    traffic_metadata_sealed: Option<&str>,
-) -> Result<reqwest::blocking::RequestBuilder> {
+fn validate_quest_id(quest_id: &str) -> Result<()> {
     if quest_id.is_empty()
         || quest_id.len() > 20
         || !quest_id.bytes().all(|byte| byte.is_ascii_digit())
@@ -514,6 +631,15 @@ fn enrollment_request(
     {
         bail!("Invalid quest ID");
     }
+    Ok(())
+}
+
+fn enrollment_request(
+    token: &str,
+    quest_id: &str,
+    traffic_metadata_sealed: Option<&str>,
+) -> Result<reqwest::blocking::RequestBuilder> {
+    validate_quest_id(quest_id)?;
     let body = serde_json::to_vec(&EnrollmentBody {
         location: 11,
         is_targeted: false,
@@ -527,7 +653,102 @@ fn enrollment_request(
         .header(reqwest::header::AUTHORIZATION, authorization(token)?)
         .header(reqwest::header::ACCEPT, "application/json")
         .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .header(
+            "X-Super-Properties",
+            crate::discord_client::quest_properties(),
+        )
+        .header(reqwest::header::ORIGIN, "https://discord.com")
+        .header(reqwest::header::REFERER, QUEST_HOME_REFERER)
         .body(body))
+}
+
+pub fn normalize_video_timestamp(timestamp: f64) -> u64 {
+    if !timestamp.is_finite() || timestamp <= 0.0 {
+        return 0;
+    }
+    timestamp.round() as u64
+}
+
+#[derive(Serialize)]
+struct VideoProgressBody {
+    timestamp: u64,
+}
+
+fn video_progress_request(
+    token: &str,
+    quest_id: &str,
+    timestamp: f64,
+) -> Result<reqwest::blocking::RequestBuilder> {
+    validate_quest_id(quest_id)?;
+    let body = serde_json::to_vec(&VideoProgressBody {
+        timestamp: normalize_video_timestamp(timestamp),
+    })?;
+    Ok(authenticated_client(Duration::from_secs(20))?
+        .post(format!(
+            "https://discord.com/api/v9/quests/{quest_id}/video-progress"
+        ))
+        .header(reqwest::header::AUTHORIZATION, authorization(token)?)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .header(
+            "X-Super-Properties",
+            crate::discord_client::quest_properties(),
+        )
+        .header(reqwest::header::ORIGIN, "https://discord.com")
+        .header(reqwest::header::REFERER, QUEST_HOME_REFERER)
+        .body(body))
+}
+
+fn check_video_progress_error(status: reqwest::StatusCode, body: &str) -> Result<()> {
+    if status.is_success() {
+        return Ok(());
+    }
+    let details: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    if details
+        .get("captcha_key")
+        .is_some_and(|value| !value.is_null())
+        || details
+            .get("captcha_sitekey")
+            .is_some_and(|value| !value.is_null())
+    {
+        bail!("Discord requires verification. Open this quest in Discord to continue.");
+    }
+    match status.as_u16() {
+        401 => bail!("Discord rejected this token (401). Log out and reconnect."),
+        403 => bail!("Discord denied video progress update (403). Check quest status in Discord."),
+        404 => bail!("This quest is no longer available (404). Refresh the quest list."),
+        429 => {
+            if let Some(seconds) = details
+                .get("retry_after")
+                .and_then(|value| value.as_f64())
+                .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+            {
+                bail!(
+                    "Discord rate limit reached (429). Wait at least {:.0} seconds before trying again.",
+                    seconds.ceil()
+                );
+            }
+            bail!("Discord rate limit reached (429). Wait before trying again.");
+        }
+        code => bail!("Could not update video progress (HTTP {code})."),
+    }
+}
+
+pub fn update_video_progress(token: &str, quest_id: &str, timestamp: f64) -> Result<bool> {
+    let response = video_progress_request(token, quest_id, timestamp)?
+        .send()
+        .context("Could not send video progress to Discord")?;
+    let status = response.status();
+    let mut body = String::new();
+    response
+        .take(64 * 1024)
+        .read_to_string(&mut body)
+        .context("Could not read Discord's video progress response")?;
+    check_video_progress_error(status, &body)?;
+    let parsed: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+    Ok(parsed
+        .get("completed_at")
+        .is_some_and(|value| !value.is_null()))
 }
 
 fn check_enrollment_error(status: reqwest::StatusCode, body: &str) -> Result<()> {
@@ -680,6 +901,15 @@ mod tests {
             "https://discord.com/api/v9/quests/123/enroll"
         );
         assert!(request.headers()[reqwest::header::AUTHORIZATION].is_sensitive());
+        assert!(request.headers().contains_key("X-Super-Properties"));
+        assert_eq!(
+            request.headers()[reqwest::header::ORIGIN],
+            "https://discord.com"
+        );
+        assert_eq!(
+            request.headers()[reqwest::header::REFERER],
+            QUEST_HOME_REFERER
+        );
         assert!(!format!("{request:?}").contains("synthetic-token"));
         let body: serde_json::Value =
             serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
@@ -959,5 +1189,99 @@ mod tests {
             .unwrap_err();
         assert!(error.is_builder());
         assert!(!format!("{error:?}").contains("synthetic-test-token"));
+    }
+
+    #[test]
+    fn video_timestamp_normalization_and_request_shape_match_reference() {
+        assert_eq!(normalize_video_timestamp(12.49), 12);
+        assert_eq!(normalize_video_timestamp(12.5), 13);
+        assert_eq!(normalize_video_timestamp(-1.0), 0);
+        assert_eq!(normalize_video_timestamp(f64::NAN), 0);
+        assert_eq!(normalize_video_timestamp(f64::INFINITY), 0);
+
+        let request = video_progress_request("synthetic-token", "123456", 42.7)
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(request.method(), reqwest::Method::POST);
+        assert_eq!(
+            request.url().as_str(),
+            "https://discord.com/api/v9/quests/123456/video-progress"
+        );
+        assert!(request.headers()[reqwest::header::AUTHORIZATION].is_sensitive());
+        assert_eq!(
+            request.headers()[reqwest::header::REFERER],
+            QUEST_HOME_REFERER
+        );
+        assert!(request.headers().contains_key("X-Super-Properties"));
+        assert!(!format!("{request:?}").contains("synthetic-token"));
+        let body: serde_json::Value =
+            serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+        assert_eq!(body, serde_json::json!({ "timestamp": 43 }));
+        assert!(video_progress_request("synthetic-token", "../123", 10.0).is_err());
+
+        let rate_err = check_video_progress_error(
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+            r#"{"retry_after": 4.2}"#,
+        )
+        .unwrap_err();
+        assert!(rate_err.to_string().contains("5 seconds"));
+        assert!(check_video_progress_error(reqwest::StatusCode::OK, "{}").is_ok());
+    }
+
+    #[test]
+    fn video_and_activity_plans_require_enrollment_and_track_existing_progress() {
+        let now = OffsetDateTime::parse("2026-11-28T12:00:00Z", &Rfc3339).unwrap();
+        let mut video = sample();
+        let tasks = &mut video.config.task_config_v2.as_mut().unwrap().tasks;
+        tasks.clear();
+        tasks.insert(
+            "WATCH_VIDEO_ON_MOBILE".into(),
+            Task {
+                target: 60.0,
+                ..Default::default()
+            },
+        );
+        assert!(video.video_progress_plan(now).is_err());
+        video.user_status = Some(UserStatus {
+            enrolled_at: Some("date".into()),
+            progress: BTreeMap::from([("WATCH_VIDEO_ON_MOBILE".into(), Progress { value: 15.0 })]),
+            ..Default::default()
+        });
+        let plan = video.video_progress_plan(now).unwrap();
+        assert_eq!(plan.task_key, "WATCH_VIDEO_ON_MOBILE");
+        assert_eq!(plan.target_seconds, 60);
+        assert_eq!(plan.current_seconds, 15.0);
+
+        let mut activity = sample();
+        let tasks = &mut activity.config.task_config_v2.as_mut().unwrap().tasks;
+        tasks.clear();
+        tasks.insert(
+            "ACHIEVEMENT_IN_ACTIVITY".into(),
+            Task {
+                target: 3.0,
+                ..Default::default()
+            },
+        );
+        assert!(activity.activity_achievement_plan(now).is_err());
+        activity.user_status = Some(UserStatus {
+            enrolled_at: Some("date".into()),
+            progress: BTreeMap::from([("ACHIEVEMENT_IN_ACTIVITY".into(), Progress { value: 1.0 })]),
+            ..Default::default()
+        });
+        let act_plan = activity.activity_achievement_plan(now).unwrap();
+        assert_eq!(act_plan.application_id, "456");
+        assert_eq!(act_plan.completed_checkpoints, 1);
+        assert_eq!(act_plan.total_checkpoints, 3);
+
+        activity
+            .user_status
+            .as_mut()
+            .unwrap()
+            .progress
+            .get_mut("ACHIEVEMENT_IN_ACTIVITY")
+            .unwrap()
+            .value = 3.0;
+        assert!(activity.activity_achievement_plan(now).is_err());
     }
 }

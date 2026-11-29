@@ -1,4 +1,3 @@
-//! Verify process lifecycle and normal visible game windows.
 use std::{
     fs,
     process::Command,

@@ -11,9 +11,13 @@ build = "build.rs"
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
+aes-gcm = { version = "0.10", features = ["zeroize"] }
+# Also wipe AES round keys; aes-gcm's zeroize feature covers its own buffers.
+aes = { version = "0.8", features = ["zeroize"] }
 eframe = { version = "0.33.3", default-features = false, features = ["default_fonts", "wgpu"] }
 image = { version = "0.25", default-features = false, features = ["ico", "png", "jpeg"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "native-tls"] }
+regex = { version = "1", default-features = false, features = ["std", "perf"] }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

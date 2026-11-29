@@ -1,4 +1,3 @@
-//! Lazy game artwork loading: bounded background requests, disk cache and GPU LRU.
 use std::{
     collections::HashMap,
     io::{Cursor, Read, Write},
